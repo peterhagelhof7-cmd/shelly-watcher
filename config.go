@@ -34,10 +34,16 @@ type Config struct {
 	AutoUpdate         bool   // Firmware automatisch aktualisieren
 	AutoUpdateFrom     int    // Zeitfenster, Stunde von (inkl.)
 	AutoUpdateTo       int    // Zeitfenster, Stunde bis (exkl.)
+	Backup             bool   // Konfiguration der Shellys täglich sichern
+	BackupKeep         int    // Versionen je Gerät
+	History            bool   // Verlauf aufzeichnen
+	HistoryDays        int    // Aufbewahrung der Stundenwerte
 	WifiGood           int    // RSSI ab dem das WLAN "gut" ist
 	WifiOK             int    // RSSI ab dem das WLAN "ausreichend" ist
 	ScanCIDRsRaw       string // wie eingegeben, für die Einstellungsseite
 	WebPasswordHash    string // aus der Einstellungsseite (PBKDF2), hat Vorrang vor WebPassword
+	APIKeyHash         string // SHA-256 des API-Schlüssels, leer = API aus
+	APIActions         bool   // API darf schalten
 	offlineFromEnv     bool
 }
 
@@ -63,11 +69,22 @@ func loadConfig() *Config {
 		AutoUpdate:         envBool("AUTO_UPDATE", false),
 		AutoUpdateFrom:     envInt("AUTO_UPDATE_FROM", 3),
 		AutoUpdateTo:       envInt("AUTO_UPDATE_TO", 5),
+		Backup:             envBool("BACKUP", true),
+		BackupKeep:         envInt("BACKUP_KEEP", 10),
+		History:            envBool("HISTORY", true),
+		HistoryDays:        envInt("HISTORY_DAYS", 365),
 		WifiGood:           envInt("WIFI_GOOD", -67),
 		WifiOK:             envInt("WIFI_OK", -79),
 		ScanCIDRsRaw:       os.Getenv("SCAN_CIDRS"),
 		offlineFromEnv:     os.Getenv("OFFLINE_AFTER") != "",
 	}
+	if k := envSecret("API_KEY"); k != "" {
+		if len(k) < 16 {
+			log.Fatal("API_KEY: mindestens 16 Zeichen")
+		}
+		c.APIKeyHash = hashAPIKey(k)
+	}
+	c.APIActions = envBool("API_ACTIONS", false)
 	c.OfflineAfter = envDur("OFFLINE_AFTER", 3*c.PollInterval+30*time.Second)
 	var err error
 	if c.ScanCIDRs, err = parseCIDRs(c.ScanCIDRsRaw); err != nil {
@@ -116,6 +133,10 @@ func (c *Config) validate() error {
 		return errors.New("Offline-Grenze für Akkugeräte muss mindestens 1 Stunde sein")
 	case c.AutoUpdateFrom < 0 || c.AutoUpdateFrom > 23 || c.AutoUpdateTo < 0 || c.AutoUpdateTo > 23:
 		return errors.New("Update-Zeitfenster: Stunden von 0 bis 23")
+	case c.BackupKeep < 1 || c.BackupKeep > 1000:
+		return errors.New("Sicherungen je Gerät: 1 bis 1000")
+	case c.HistoryDays < 31 || c.HistoryDays > 3650:
+		return errors.New("Stundenwerte aufbewahren: 31 bis 3650 Tage")
 	case c.WifiGood > -20 || c.WifiOK < -100 || c.WifiOK >= c.WifiGood:
 		return errors.New("WLAN-Grenzen: es muss gelten -100 ≤ ausreichend < gut ≤ -20 dBm")
 	}

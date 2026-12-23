@@ -22,6 +22,7 @@ type settingsView struct {
 	Overridden []string       `json:"overridden"`      // in der Oberfläche geänderte Felder
 	ShellyPW   string         `json:"shelly_password"` // none | env | settings
 	WebPW      string         `json:"web_password"`
+	APIKey     string         `json:"api_key"`
 	AutoNets   []string       `json:"auto_networks"`
 	Persistent bool           `json:"persistent"`
 }
@@ -37,10 +38,15 @@ type settingsValues struct {
 	AutoUpdate    bool   `json:"auto_update"`
 	AutoFrom      int    `json:"auto_update_from"`
 	AutoTo        int    `json:"auto_update_to"`
+	Backup        bool   `json:"backup"`
+	BackupKeep    int    `json:"backup_keep"`
+	History       bool   `json:"history"`
+	HistoryDays   int    `json:"history_days"`
 	WifiGood      int    `json:"wifi_good"`
 	WifiOK        int    `json:"wifi_ok"`
 	ShellyUser    string `json:"shelly_user"`
 	WebUser       string `json:"web_user"`
+	APIActions    bool   `json:"api_actions"`
 	Debug         bool   `json:"debug"`
 }
 
@@ -50,7 +56,8 @@ func valuesOf(c *Config) settingsValues {
 		PollSeconds: int(c.PollInterval / time.Second), SleepyHours: int(c.SleepyOfflineAfter / time.Hour),
 		MDNS: c.MDNS, CoIoT: c.CoIoT, FWCheckOnline: c.FWCheckOnline, WifiGood: c.WifiGood, WifiOK: c.WifiOK,
 		AutoUpdate: c.AutoUpdate, AutoFrom: c.AutoUpdateFrom, AutoTo: c.AutoUpdateTo,
-		ShellyUser: c.ShellyUser, WebUser: c.WebUser, Debug: c.Debug,
+		Backup: c.Backup, BackupKeep: c.BackupKeep, History: c.History, HistoryDays: c.HistoryDays,
+		ShellyUser: c.ShellyUser, WebUser: c.WebUser, APIActions: c.APIActions, Debug: c.Debug,
 	}
 }
 
@@ -73,6 +80,7 @@ func (w *Web) settingsGet(rw http.ResponseWriter, _ *http.Request) {
 		Values: valuesOf(c), Start: valuesOf(w.cfg.base),
 		ShellyPW:   pwSource(ov.ShellyPassword, w.cfg.base.ShellyPassword),
 		WebPW:      pwSource(ov.WebPasswordHash, w.cfg.base.WebPassword),
+		APIKey:     pwSource(ov.APIKeyHash, w.cfg.base.APIKeyHash),
 		Persistent: w.cfg.path != "",
 	}
 	for k, set := range map[string]bool{
@@ -80,6 +88,8 @@ func (w *Web) settingsGet(rw http.ResponseWriter, _ *http.Request) {
 		"sleepy_hours": ov.SleepyOfflineAfter != nil, "mdns": ov.MDNS != nil, "coiot": ov.CoIoT != nil,
 		"fw_check_online": ov.FWCheckOnline != nil, "wifi_good": ov.WifiGood != nil, "wifi_ok": ov.WifiOK != nil,
 		"shelly_user": ov.ShellyUser != nil, "web_user": ov.WebUser != nil, "debug": ov.Debug != nil,
+		"api_actions": ov.APIActions != nil,
+		"backup":      ov.Backup != nil, "backup_keep": ov.BackupKeep != nil, "history": ov.History != nil, "history_days": ov.HistoryDays != nil,
 		"auto_update": ov.AutoUpdate != nil, "auto_update_from": ov.AutoUpdateFrom != nil, "auto_update_to": ov.AutoUpdateTo != nil,
 	} {
 		if set {
@@ -216,6 +226,16 @@ func applySetting(ov *Overrides, key string, raw json.RawMessage) error {
 		return integer(&ov.AutoUpdateFrom)
 	case "auto_update_to":
 		return integer(&ov.AutoUpdateTo)
+	case "api_actions":
+		return boolean(&ov.APIActions)
+	case "backup":
+		return boolean(&ov.Backup)
+	case "backup_keep":
+		return integer(&ov.BackupKeep)
+	case "history":
+		return boolean(&ov.History)
+	case "history_days":
+		return integer(&ov.HistoryDays)
 	case "wifi_good":
 		return integer(&ov.WifiGood)
 	case "wifi_ok":

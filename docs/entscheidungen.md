@@ -105,3 +105,39 @@ Laufendes Log nicht offensichtlicher Entscheidungen, neueste unten.
 **Vor dem Schreiben wird über `/shelly` geprüft, dass unter der IP noch dasselbe Gerät (MAC) antwortet.** Hat der DHCP die IP inzwischen weitergegeben, wird nichts geschrieben. Nur für Geräte, die online sind und ein gültiges Passwort haben. Schlafende Akkugeräte sind nicht erreichbar. Höchstens 64 Zeichen, Steuerzeichen werden entfernt.
 
 **Getestet** mit simulierten Gen1- und Gen2-Geräten (Setzen, Sonderzeichen, Löschen, zu lang, unbekannte MAC, anderes Gerät unter der IP). **2026-11-21 mit v1.2.0 auf der DS415+ an echten Geräten erfolgreich getestet** (Name wird übernommen).
+
+## 2026-12-23 – Konfigurations-Sicherung
+
+**Neue Version nur bei echter Änderung.** Verglichen wird ohne Felder, die sich von selbst ändern (Uhrzeit, `cfg_rev`, Schaltzustand, `running` …). Sie stehen in `volatileGen1`/`volatileGen2`. Welche das bei Gen1 vollständig sind, ist nicht dokumentiert. Taucht bei einem Modell täglich eine neue Version ohne Zutun auf, zeigt der Vergleich das Feld, das dort ergänzt werden muss.
+
+**KVS zählt nicht als Änderung**, weil Skripte dort oft laufend schreiben und sonst der Verlauf aus lauter KVS-Ständen bestünde. Die neueste Version wird aber aktualisiert.
+
+**Störung ist keine Änderung.** Lehnt ein Gerät den Abruf eines Teils ab, der in der letzten Sicherung enthalten war, gilt der ganze Lauf als fehlgeschlagen (nächster Versuch nach 1 h). Nur 404 heißt „kennt das Gerät nicht“.
+
+**Skripte in Blöcken von 1024 Byte.** Die Doku nennt keine Höchstgröße für `Script.GetCode`. Der Offset zählt Bytes, ein am Blockende zerschnittenes UTF-8-Zeichen wird verworfen und mit dem nächsten Block neu gelesen. `KVS.GetMany` ist in der Doku widersprüchlich beschrieben (Objekt oder Liste), beides wird akzeptiert.
+
+**Kein Zurückspielen.** Das wäre schreibend und riskant (WLAN, Passwörter, andere Firmware) und käme als eigene Stufe.
+
+**Schutz der Inhalte:** Sicherungen können Zugangsdaten enthalten. Die Sicherung eines passwortgeschützten Shellys gibt es nur, wenn auch die Oberfläche ein Passwort hat. Sonst würde der Watcher den Schutz des Geräts aushebeln.
+
+**Sicherungen überleben „Vergessen“,** weil man sie gerade beim Austausch eines defekten Geräts braucht.
+
+## 2026-12-23 – Verlauf und Energie
+
+**JSON-Zeilen statt Datenbank.** Im RAM liegen nur laufende Stunde und laufender Tag je Gerät, das passt zum Ziel von ca. 15 MB. Stundenwerte in Monatsdateien (Aufbewahrung durch Löschen ganzer Dateien), Tageswerte in Jahresdateien. SQLite hätte eine große Abhängigkeit gebracht.
+
+**Energie aus Zählerdifferenzen**, nicht aus der Leistung. Rückwärts laufende Zähler gelten als zurückgesetzt, geringfügig kleinere Stände (Stromausfall) als 0, Sprünge über 100 kW mittlerer Leistung werden verworfen.
+
+**Keine Gesamtsumme** über alle Geräte, ein Hauptzähler würde doppelt zählen.
+
+## 2026-12-23 – API v1 für home-central
+
+**Eigener Namensraum `/api/v1/` mit `X-API-Key`,** wie bei esp-p4d und ESP-MeshCore-Gateway, die home-central schon so anspricht. Die Feldnamen sind ein Vertrag, die interne API darf sich weiter ändern.
+
+**Lesen und Schalten getrennt.** Ohne Schlüssel ist die API aus, Aktionen sind zusätzlich gesperrt, bis sie freigegeben werden. Der Schlüssel (256 Bit Zufall) wird nur als SHA-256 gespeichert und erreicht weder Einstellungen noch Sicherungen.
+
+**Vor jeder Aktion wird das Gerät frisch gelesen.** Das prüft die MAC (IP könnte neu vergeben sein) und liefert den Schaltzustand. `toggle` schaltet damit auf das Gegenteil und braucht keinen eigenen Gerätebefehl.
+
+**Quelle der Schaltbefehle:** Switch und Reboot aus der Shelly-Doku. Licht, Rollladen und Gen1 aus aioshelly/Home Assistant (u.a.: RGBW2 nutzt `/color/` bzw. `/white/` statt `/light/`, im Farbmodus `gain` statt `brightness`), weil die Doku-Seiten nicht abrufbar waren.
+
+**Getestet** wurden alle drei Teile mit simulierten Geräten (Unit-Tests) und im Browser gegen ein simuliertes Plus 2PM. An echten Geräten ist noch nichts davon getestet.

@@ -125,6 +125,9 @@ func (w *Web) handleWS(conn *websocket.Conn) {
 			d.applyGen2Raw(f.Result)
 			if d.MAC != "" {
 				w.st.apply(d, "ws")
+				if w.bk != nil && w.ctx != nil {
+					w.bk.awake(w.ctx, d.MAC)
+				}
 			}
 		case f.Method == "NotifyFullStatus" || f.Method == "NotifyStatus":
 			// Lebenszeichen; bei FullStatus auch die Werte übernehmen.

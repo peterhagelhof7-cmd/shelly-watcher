@@ -45,9 +45,14 @@ func main() {
 	rt.load(envBool("SETTINGS_RESET", false))
 	st := newStore(rt)
 	st.load()
+	hist := newHistory(rt)
+	hist.load()
+	st.hist = hist
 	ref := &FWRef{}
 	st.ref = ref
 	pr := newProber(rt, st)
+	bk := newBackups(rt, st, pr)
+	pr.awake = bk.awake
 	sc := newScanner(rt, pr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -88,7 +93,9 @@ func main() {
 
 	up := newUpdater(rt, st, pr)
 	go up.run(ctx)
-	web := &Web{cfg: rt, st: st, pr: pr, sc: sc, ref: ref, up: up, ctx: ctx}
+	go bk.run(ctx)
+	go hist.run(ctx)
+	web := &Web{cfg: rt, st: st, pr: pr, sc: sc, ref: ref, up: up, bk: bk, hist: hist, ctx: ctx}
 	srv := &http.Server{Addr: cfg.Listen, Handler: web.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -100,6 +107,7 @@ func main() {
 		log.Fatalf("Webserver: %v", err)
 	}
 	st.save()
+	hist.save()
 	log.Printf("beendet")
 }
 

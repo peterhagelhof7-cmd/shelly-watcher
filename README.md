@@ -121,6 +121,12 @@ Geräte am LAN-Kabel (Pro-Serie) zeigen „LAN“.
 
 **Detailseite** (Klick auf den Gerätenamen): Schaltzustand und Messwerte aller Kanäle mit den im Gerät vergebenen Kanalnamen, also Leistung, Spannung, Strom, Energie, Temperatur, Luftfeuchte, Rollladenposition, Eingänge und bei 3-Phasen-Zählern jede Phase einzeln. Dazu Laufzeit, Firmware, WLAN und Shelly-Cloud-Status. Die Seite fragt ein erreichbares Gerät beim Öffnen live ab und aktualisiert sich alle 10 Sekunden. Bei schlafenden Akkugeräten erscheint der zuletzt gemeldete Stand. Die Messwerte stammen aus dem Status, den der minütliche Poll ohnehin liest, sie kosten also keine zusätzlichen Abfragen.
 
+**Verlauf** (unten auf der Detailseite): Verbrauch, Einspeisung, Leistung, Temperatur, Luftfeuchte, Batterie, WLAN-Signal und Erreichbarkeit für 24 Stunden, 7 Tage, 30 Tage oder 12 Monate, jeweils auch als Tabelle und CSV.
+
+**Energie:** Verbrauch und Einspeisung aller messenden Kanäle für heute, gestern, diesen und letzten Monat und dieses Jahr. Mehr dazu [unten](#verlauf-und-energie).
+
+**Sicherungen:** Konfigurations-Sicherungen aller Shellys mit Versionen, Vergleich und Download. Mehr dazu [unten](#konfigurations-sicherung).
+
 **Einstellungen:** Netze, Scan- und Abfrage-Intervall, mDNS/CoIoT, Shelly-Zugangsdaten, Gen1-Firmwareliste, WLAN-Farbgrenzen, Passwort der Oberfläche und ausführliches Log lassen sich direkt in der Oberfläche ändern. Änderungen gelten sofort, ohne Neustart. Die Umgebungsvariablen sind die Startwerte. In der Oberfläche geänderte Werte haben Vorrang, sind dort markiert und lassen sich einzeln zurücksetzen. Sie liegen in `/data/settings.json`. Das Web-Passwort wird nur als Hash gespeichert (PBKDF2-SHA256), das Shelly-Passwort im Klartext (Dateirechte 0600), weil es zum Anmelden an den Geräten gebraucht wird. Passwörter werden nie an den Browser zurückgegeben.
 
 > **Web-Passwort vergessen?** Den Container einmal mit `SETTINGS_RESET=true` starten (im Aufgabenplanungs-Script eine Zeile `-e SETTINGS_RESET=true \` ergänzen und ausführen). Dann werden die Einstellungen aus der Oberfläche verworfen und es gelten wieder die Startwerte. Die Zeile danach wieder entfernen.
@@ -167,6 +173,26 @@ Optional aktualisiert der Watcher alle Shellys automatisch auf die neueste **sta
 - **Ausgelassen werden** Akkugeräte (sie schlafen), Geräte ohne gültiges Shelly-Passwort und Geräte, die auf ihrer Detailseite vom Auto-Update ausgenommen sind.
 - **Detailseite:** Dort steht das Ergebnis des letzten Updates. Mit **Jetzt aktualisieren** lässt sich ein einzelnes Gerät sofort aktualisieren, auch außerhalb des Zeitfensters (mit Bestätigung per zweitem Klick).
 
+## Konfigurations-Sicherung
+
+Der Watcher liest täglich die Einstellungen jedes Shellys und legt eine neue Version an, **wenn sich etwas geändert hat**. Er liest nur, am Gerät wird nichts verändert. Unter **Sicherungen** lassen sich Versionen herunterladen, mit der vorherigen vergleichen und von Hand anstoßen.
+
+- **Inhalt Gen1:** `/settings` und, falls vorhanden, `/settings/actions`.
+- **Inhalt Gen2+:** Konfiguration aller Komponenten, virtuelle Komponenten, Zeitpläne, Webhooks, KVS und Skripte samt Quelltext. Ändert sich nur der KVS, wird die neueste Version aktualisiert statt eine neue anzulegen, weil Skripte dort oft laufend schreiben.
+- **Akkugeräte** werden gesichert, sobald sie aufwachen (höchstens einmal täglich).
+- **Gerät vergessen oder defekt:** Die Sicherungen bleiben, bis man sie auf der Seite löscht.
+- **Kein automatisches Zurückspielen.** Die Dateien (JSON) dienen als Vorlage, um ein Gerät neu einzurichten.
+- **Vertraulich behandeln:** Die Dateien können Zugangsdaten enthalten, z.B. in Webhook-Adressen, Skripten oder MQTT-Einstellungen. Sie liegen mit Dateirechten 0600 in `/data/backups`. Ist ein Shelly passwortgeschützt, gibt der Watcher seine Sicherung nur heraus, wenn auch die Weboberfläche ein Passwort hat.
+
+## Verlauf und Energie
+
+Die Werte stammen aus der Abfrage, die ohnehin minütlich läuft. Gespeichert werden Stunden- und Tageswerte in `/data/history`. Stundenwerte bleiben 365 Tage (einstellbar), Tageswerte dauerhaft.
+
+- **Verbrauch** wird aus den Zählerständen der Geräte berechnet, nicht aus der Leistung geschätzt. Kurze Aussetzer verfälschen ihn deshalb nicht. War ein Gerät oder der Watcher länger aus, zählt der Verbrauch dieser Zeit zu dem Zeitpunkt, an dem das Gerät wieder abgefragt wurde.
+- **Zurückgesetzte Zähler** werden erkannt und nicht als negativer Verbrauch gewertet. Startet ein Gerät neu, das seinen Zähler dabei verliert, fehlt der Verbrauch seit der letzten Abfrage.
+- **Erfasst wird ab dem ersten Start** dieser Version, frühere Werte gibt es nicht.
+- **Keine Gesamtsumme** über alle Geräte, denn ein Hauptzähler enthält die Geräte dahinter bereits.
+
 ## Konfiguration (Umgebungsvariablen)
 
 Die meisten Werte lassen sich auch in der Oberfläche unter **Einstellungen** ändern (siehe oben). Die Umgebungsvariablen sind dann nur die Startwerte.
@@ -190,12 +216,52 @@ Die meisten Werte lassen sich auch in der Oberfläche unter **Einstellungen** ä
 | `SKIP_IFACES` | `docker,br-,veth,…` | Schnittstellen-Präfixe, die bei der Netzerkennung ignoriert werden |
 | `AUTO_UPDATE` | `false` | Firmware automatisch aktualisieren |
 | `AUTO_UPDATE_FROM` / `AUTO_UPDATE_TO` | `3` / `5` | Zeitfenster dafür (volle Stunden, Ende exklusiv) |
+| `BACKUP` | `true` | Konfiguration der Shellys täglich sichern |
+| `BACKUP_KEEP` | `10` | Versionen je Gerät |
+| `HISTORY` | `true` | Verlauf aufzeichnen |
+| `HISTORY_DAYS` | `365` | Aufbewahrung der Stundenwerte in Tagen (31 bis 3650) |
+| `API_KEY` / `API_KEY_FILE` | – | Schlüssel für `/api/v1/` (mindestens 16 Zeichen). Besser in der Oberfläche erzeugen |
+| `API_ACTIONS` | `false` | API darf auch schalten |
 | `WIFI_GOOD` / `WIFI_OK` | `-67` / `-79` | WLAN-Farbgrenzen in dBm (grün ab / gelb ab) |
 | `SETTINGS_RESET` | `false` | `true` verwirft beim Start die Einstellungen aus der Oberfläche |
-| `DATA_DIR` | `/data` | Speicherort von `devices.json` und `settings.json` |
+| `DATA_DIR` | `/data` | Speicherort von `devices.json`, `settings.json`, `backups/` und `history/` |
 | `DEBUG` | `false` | ausführliches Log |
 
-## API
+## API für andere Programme
+
+Für home-central, Skripte und Ähnliches gibt es eine eigene Schnittstelle unter `/api/v1/`. Einrichten: **Einstellungen → API für andere Programme → Schlüssel erzeugen**. Der Schlüssel wird nur einmal angezeigt und bei jeder Anfrage im Header `X-API-Key` mitgeschickt. Das Web-Passwort ist dafür nicht nötig. Ohne Schlüssel ist die API aus.
+
+**Lesen** geht mit jedem Schlüssel. **Aktionen** müssen zusätzlich mit „Aktionen erlauben“ freigegeben werden. Einstellungen und Inhalte der Sicherungen sind über die API nicht erreichbar.
+
+| Methode | Pfad | |
+|---|---|---|
+| GET | `/api/v1/summary` | Anzahl der Geräte je Status, veraltete Firmware, Passwort- und Sicherungsprobleme |
+| GET | `/api/v1/devices` | alle Geräte mit Schaltzuständen, Messwerten und möglichen Aktionen |
+| GET | `/api/v1/devices/{mac}` | ein Gerät |
+| GET | `/api/v1/devices/{mac}/history?range=24h` | Verlauf (`24h`, `7d`, `30d`, `12m`) |
+| GET | `/api/v1/energy` | Verbrauch je Kanal |
+| POST | `/api/v1/devices/{mac}/action` | Aktion ausführen |
+
+Aktionen als JSON. Welche ein Kanal gerade beherrscht, steht in seinem Feld `actions`:
+
+| `component` | `action` | weitere Felder |
+|---|---|---|
+| `switch:0` | `on`, `off`, `toggle` | `seconds`: danach zurückschalten |
+| `light:0` (auch `rgb`, `rgbw`, `cct`, `rgbcct`) | `on`, `off`, `toggle`, `brightness` | `value`: 1 bis 100 % |
+| `cover:0` | `open`, `close`, `stop`, `position` | `value`: 0 bis 100 % (nur kalibriert) |
+| *(weglassen)* | `reboot`, `update`, `backup` | |
+
+```sh
+curl -H "X-API-Key: $KEY" http://<NAS-IP>:8080/api/v1/devices
+curl -H "X-API-Key: $KEY" -d '{"component":"switch:0","action":"on","seconds":60}' \
+  http://<NAS-IP>:8080/api/v1/devices/A8032AB12345/action
+```
+
+Antworten: `200` mit dem neuen Zustand, `202` Firmware-Update gestartet, `400` ungültige Anfrage, `401` Schlüssel falsch, `403` API oder Aktionen nicht freigegeben, `409` Gerät nicht bereit, `502` Gerät antwortet nicht. Bei passwortgeschützten Shellys sind Aktionen nur möglich, wenn auch die Weboberfläche ein Passwort hat. Messwerte sind so alt wie die letzte Abfrage (`values_at`). Die Verbindung ist unverschlüsseltes HTTP, also nur im eigenen Netz verwenden.
+
+## Interne API der Oberfläche
+
+Kann sich zwischen Versionen ändern. Für eigene Programme bitte `/api/v1/` verwenden.
 
 | Methode | Pfad | |
 |---|---|---|
@@ -208,6 +274,13 @@ Die meisten Werte lassen sich auch in der Oberfläche unter **Einstellungen** ä
 | POST | `/api/devices/{mac}/update` | Firmware-Update sofort auslösen |
 | PUT | `/api/devices/{mac}/autoupdate` (`{"enabled":bool}`) | Gerät vom Auto-Update ausnehmen bzw. wieder aufnehmen |
 | PUT | `/api/devices/{mac}/name` (`{"name":"…"}`) | Gerätenamen auf dem Shelly setzen (leer = löschen) |
+| GET | `/api/devices/{mac}/history?range=…` | Verlauf, mit `&format=csv` als CSV |
+| GET | `/api/energy` | Verbrauch je Kanal |
+| POST | `/api/devices/{mac}/backup` | Konfiguration jetzt sichern |
+| GET | `/api/backups`, `/api/backups.zip` | Sicherungen auflisten / neueste aller Geräte herunterladen |
+| GET | `/api/backups/{mac}/{id}`, `…/diff` | eine Sicherung / Vergleich mit der vorherigen |
+| DELETE | `/api/backups/{mac}` | alle Sicherungen eines Geräts löschen |
+| POST / DELETE | `/api/settings/apikey` | API-Schlüssel erzeugen / entfernen |
 | GET / PUT | `/api/settings` | Einstellungen lesen / ändern |
 | GET | `/api/info` | Version, Laufzeit, Speicher |
 | GET | `/healthz` | Healthcheck |

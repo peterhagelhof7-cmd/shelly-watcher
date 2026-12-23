@@ -45,12 +45,18 @@ type Overrides struct {
 	AutoUpdate         *bool   `json:"auto_update,omitempty"`
 	AutoUpdateFrom     *int    `json:"auto_update_from,omitempty"`
 	AutoUpdateTo       *int    `json:"auto_update_to,omitempty"`
+	Backup             *bool   `json:"backup,omitempty"`
+	BackupKeep         *int    `json:"backup_keep,omitempty"`
+	History            *bool   `json:"history,omitempty"`
+	HistoryDays        *int    `json:"history_days,omitempty"`
 	WifiGood           *int    `json:"wifi_good,omitempty"`
 	WifiOK             *int    `json:"wifi_ok,omitempty"`
 	ShellyUser         *string `json:"shelly_user,omitempty"`
 	ShellyPassword     *string `json:"shelly_password,omitempty"`
 	WebUser            *string `json:"web_user,omitempty"`
 	WebPasswordHash    *string `json:"web_password_hash,omitempty"`
+	APIKeyHash         *string `json:"api_key_hash,omitempty"`
+	APIActions         *bool   `json:"api_actions,omitempty"`
 	Debug              *bool   `json:"debug,omitempty"`
 }
 
@@ -178,6 +184,18 @@ func (r *Runtime) build(ov Overrides) (*Config, error) {
 	setB(&c.FWCheckOnline, ov.FWCheckOnline)
 	setB(&c.Debug, ov.Debug)
 	setB(&c.AutoUpdate, ov.AutoUpdate)
+	setB(&c.Backup, ov.Backup)
+	setB(&c.APIActions, ov.APIActions)
+	if ov.APIKeyHash != nil {
+		c.APIKeyHash = *ov.APIKeyHash
+	}
+	setB(&c.History, ov.History)
+	if ov.BackupKeep != nil {
+		c.BackupKeep = *ov.BackupKeep
+	}
+	if ov.HistoryDays != nil {
+		c.HistoryDays = *ov.HistoryDays
+	}
 	if ov.AutoUpdateFrom != nil {
 		c.AutoUpdateFrom = *ov.AutoUpdateFrom
 	}

@@ -50,6 +50,9 @@ type Prober struct {
 	// mehr antwortet oder dort plötzlich ein anderes Gerät sitzt (z.B. nach
 	// einem DHCP-Wechsel). Darf nil sein.
 	lost func(ip string)
+	// awake wird aufgerufen, wenn ein Gerät außerhalb des Polls geantwortet
+	// hat (Akkugeräte beim Aufwachen). Darf nil sein.
+	awake func(ctx context.Context, mac string)
 }
 
 const (
@@ -145,6 +148,9 @@ func (p *Prober) handle(ctx context.Context, r probeReq) {
 			err = errors.New("unter dieser IP antwortet kein Shelly mehr")
 		}
 		debugf("%s (%s): %v", r.ip, r.source, err)
+		if r.source == "poll" {
+			p.st.hist.polled(expect, false)
+		}
 		// Nur beim regelmäßigen Poll und nur beim Übergang ok -> Fehler neu
 		// suchen: Ausgeschaltete Geräte sollen keinen Dauer-Scan auslösen, und
 		// schlafende Akkugeräte (Abfrage nach CoIoT/WS) sind kein Verlust.
@@ -158,6 +164,11 @@ func (p *Prober) handle(ctx context.Context, r probeReq) {
 		p.lost(r.ip)
 	}
 	p.st.apply(d, r.source)
+	if r.source == "poll" {
+		p.st.hist.polled(normMAC(d.MAC), true)
+	} else if p.awake != nil {
+		p.awake(ctx, d.MAC)
+	}
 }
 
 // shellyInfo deckt /shelly von Gen1 und Gen2+ ab (Feldnamen unterscheiden sich).

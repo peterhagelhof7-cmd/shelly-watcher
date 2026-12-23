@@ -25,7 +25,7 @@ func testConfig(pass string) *Runtime {
 		HTTPTimeout: 2 * time.Second, ShellyUser: "admin", ShellyPassword: pass,
 		OfflineAfter: time.Minute, SleepyOfflineAfter: time.Hour, offlineFromEnv: true,
 		ScanInterval: 15 * time.Minute, PollInterval: time.Minute, WebUser: "admin",
-		WifiGood: -67, WifiOK: -79,
+		WifiGood: -67, WifiOK: -79, Backup: true, BackupKeep: 10, History: true, HistoryDays: 365,
 	}, "")
 }
 

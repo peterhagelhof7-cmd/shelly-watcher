@@ -42,6 +42,7 @@ type Device struct {
 
 	AutoUpdateOff bool        `json:"auto_update_off,omitempty"` // Ausnahme vom Auto-Update
 	LastUpdate    *UpdateInfo `json:"last_update,omitempty"`
+	Backup        *BackupInfo `json:"backup,omitempty"`
 	Sources       []string    `json:"sources"`
 	FirstSee      time.Time   `json:"first_seen"`
 	LastSeen      time.Time   `json:"last_seen"`
@@ -61,6 +62,7 @@ type Store struct {
 	dirty bool
 	cfg   *Runtime
 	ref   *FWRef
+	hist  *History // darf nil sein
 }
 
 func newStore(cfg *Runtime) *Store {
@@ -134,6 +136,7 @@ func (s *Store) apply(obs *Device, source string) {
 	}
 	d.LastSeen = now
 	d.LastErr = obs.LastErr
+	s.hist.observe(key, obs)
 	s.dirty = true
 }
 

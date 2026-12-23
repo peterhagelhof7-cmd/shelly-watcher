@@ -84,13 +84,32 @@ textarea{font:inherit;font-size:14px;color:var(--fg);background:var(--field);bor
 .rst{background:none;color:var(--link);padding:0 4px;font-size:12px}
 .savebar{position:sticky;bottom:0;background:var(--bg);padding:12px 0;display:flex;gap:10px;align-items:center}
 .ok{color:var(--ok)}.err{color:#f0a0a0}
+/* Verlauf, Energie, Sicherungen */
+.ranges{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
+.ranges button.on{background:var(--acc);color:#fff}
+.charts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:12px;transition:opacity .15s}
+.charts.busy{opacity:.5}
+.chart{position:relative;min-width:0}
+.chart h3 b{font-size:15px;white-space:nowrap}
+.chart svg{display:block;width:100%;height:170px;outline-offset:3px;touch-action:pan-y}
+.chart svg text{fill:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-bottom:4px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+.tip{position:absolute;pointer-events:none;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;white-space:nowrap;z-index:2}
+.tip b{font-size:13px}.tip i{display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:4px}
+.chart details{margin-top:6px;font-size:12px;color:var(--muted)}
+.chart summary{cursor:pointer}
+.chart details div{max-height:220px;overflow:auto}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.plain th{cursor:default}
+.diff td{white-space:normal;word-break:break-word;vertical-align:top}
 @media (max-width:640px){.row2{grid-template-columns:1fr}.row2 > label{padding-top:0}}
 </style>
 </head>
 <body>
 <header>
   <h1>Shelly Watcher <small id="ver"></small></h1>
-  <nav class="top"><a href="#/" data-r="list">Übersicht</a><a href="#/einstellungen" data-r="settings">Einstellungen</a><a href="#/info" data-r="info">Info</a></nav>
+  <nav class="top"><a href="#/" data-r="list">Übersicht</a><a href="#/energie" data-r="energy">Energie</a><a href="#/sicherungen" data-r="backups">Sicherungen</a><a href="#/einstellungen" data-r="settings">Einstellungen</a><a href="#/info" data-r="info">Info</a></nav>
   <div class="bar" style="margin:0">
     <span id="msg"></span>
     <button id="scan" class="primary">Jetzt scannen</button>
@@ -98,6 +117,8 @@ textarea{font:inherit;font-size:14px;color:var(--fg);background:var(--field);bor
   </div>
 </header>
 <main id="detail" hidden></main>
+<main id="energy" hidden></main>
+<main id="backups" hidden></main>
 <main id="settings" hidden></main>
 <main id="info" hidden></main>
 <main id="list">
@@ -336,7 +357,7 @@ function renderDetail(d) {
   }).join("");
   const stale = d.status !== "online" || d.live_error;
 
-  $("#detail").innerHTML = `
+  $("#dmain").innerHTML = `
     <button class="back" onclick="location.hash='#/'">← Übersicht</button>
     <h2 style="margin-top:0"><span class="dot ${d.status}"></span>${esc(d.name) || esc(d.model_name) || esc(d.mac)}
       <span class="mute" style="font-weight:400;font-size:14px">${esc(d.model_name)} · Gen ${d.gen || "?"}</span></h2>
@@ -388,6 +409,226 @@ function renderDetail(d) {
   bindDetail(d);
 }
 
+// ---------- Verlauf ----------
+const SER = ["#3987e5", "#d95926"];
+const nf = (v, n = 1) => v.toLocaleString("de-DE", {maximumFractionDigits: n});
+const kwh = v => v.toLocaleString("de-DE", {minimumFractionDigits: v < 10 ? 2 : 1, maximumFractionDigits: v < 10 ? 2 : 1}) + " kWh";
+const mean = a => a && a.n ? a.s / a.n : null;
+let histRange = "24h", histSeq = 0;
+const ranges = {"24h": "24 Stunden", "7d": "7 Tage", "30d": "30 Tage", "12m": "12 Monate"};
+
+function slotLabel(t, step, long) {
+  const d = new Date(t * 1000);
+  if (step === "hour") return long ? d.toLocaleString("de-DE", {weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})
+    : histRange === "24h" ? d.getHours() + " Uhr" : d.toLocaleDateString("de-DE", {weekday: "short", day: "2-digit"});
+  if (step === "day") return d.toLocaleDateString("de-DE", long ? {weekday: "short", day: "2-digit", month: "2-digit", year: "numeric"} : {day: "2-digit", month: "2-digit"});
+  return d.toLocaleDateString("de-DE", long ? {month: "long", year: "numeric"} : {month: "short"});
+}
+
+// Runde Achsenwerte, höchstens etwa vier Schritte.
+function ticks(lo, hi) {
+  if (hi <= lo) hi = lo + 1;
+  const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map(f => f * mag).find(s => s >= raw * 0.999);
+  const out = [];
+  for (let v = Math.floor(lo / step + 1e-9) * step; ; v += step) { out.push(+v.toPrecision(10)); if (v >= hi - step * 1e-6) break; }
+  return out;
+}
+
+// drawChart zeichnet Säulen (type "bar") oder Linien in card. series: [{name, v: [Wert|null je Slot]}]
+function drawChart(card, o) {
+  const {slots, step, series, unit, type} = o;
+  const box = card.querySelector(".plot"), W = Math.max(280, box.clientWidth), H = 170, T = 8, B = 20, n = slots.length;
+  const all = series.flatMap(s => s.v).filter(v => v != null);
+  let lo = type === "bar" || o.zero ? Math.min(0, ...all) : Math.min(...all), hi = Math.max(type === "bar" ? 0.01 : -Infinity, ...all);
+  // Fast konstante Werte nicht aufblasen: mindestens 4 Einheiten zeigen
+  if (type !== "bar" && hi - lo < 4) { if (o.zero) hi = Math.max(hi, 4); else { const m = (lo + hi) / 2; lo = Math.floor(m - 2); hi = Math.ceil(m + 2); } }
+  const ys = ticks(lo, hi);
+  const y0 = ys[0], y1 = ys[ys.length - 1], dig = Math.max(0, Math.min(3, -Math.floor(Math.log10(ys[1] - ys[0]) + 1e-9)));
+  const L = 12 + 7 * Math.max(...ys.map(v => nf(v, dig).length)), band = (W - L - 4) / n;
+  const X = i => L + band * (i + .5), Y = v => T + (H - T - B) * (1 - (v - y0) / (y1 - y0));
+  let g = ys.map(v => `<line x1="${L}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="#33406a"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${nf(v, dig)}</text>`).join("");
+  // Beschriftung der Zeitachse: bei 7 Tagen je Tag, sonst so dicht wie es passt
+  const daily = step === "hour" && n > 30;
+  const cand = slots.map((t, i) => i).filter(i => daily ? new Date(slots[i] * 1000).getHours() === 0 : true);
+  const every = Math.ceil(cand.length * 52 / (W - L));
+  cand.forEach((i, k) => { if (k % every === 0) { const x = daily ? X(i) - band / 2 : X(i); if (x < W - 18) g += `<text x="${x}" y="${H - 5}" text-anchor="${daily ? "start" : "middle"}">${slotLabel(slots[i], step)}</text>`; } });
+  if (type === "bar") {
+    const m = series.length, bw = Math.max(1, Math.min(24, (band - 2 - 2 * (m - 1)) / m)), tot = bw * m + 2 * (m - 1);
+    series.forEach((s, k) => s.v.forEach((v, i) => {
+      if (!v) return;
+      const x = X(i) - tot / 2 + k * (bw + 2), y = Y(v), h = Y(0) - y, r = Math.min(4, bw / 2, h);
+      g += `<path data-i="${i}" fill="${SER[k]}" d="M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + bw - r}Q${x + bw} ${y} ${x + bw} ${y + r}V${y + h}Z"/>`;
+    }));
+  } else series.forEach((s, k) => {
+    let d = "", pen = false;
+    s.v.forEach((v, i) => {
+      if (v == null) { pen = false; return; }
+      d += (pen ? "L" : "M") + X(i) + " " + Y(v); pen = true;
+      if (s.v[i - 1] == null && s.v[i + 1] == null) g += `<circle cx="${X(i)}" cy="${Y(v)}" r="4" fill="${SER[k]}" stroke="#1b2440" stroke-width="2"/>`;
+    });
+    g += `<path d="${d}" fill="none" stroke="${SER[k]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  });
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" tabindex="0" role="img" aria-label="${esc(o.title)}, Werte in der Tabelle darunter">${g}<g class="mk"></g></svg>`;
+  const svg = box.firstChild, tip = card.querySelector(".tip"), mk = svg.querySelector(".mk");
+  let cur = -1;
+  const show = i => {
+    cur = i = Math.max(0, Math.min(n - 1, i));
+    mk.innerHTML = type === "bar" ? "" : `<line x1="${X(i)}" x2="${X(i)}" y1="${T}" y2="${H - B}" stroke="#9aa4c0"/>` +
+      series.map((s, k) => s.v[i] == null ? "" : `<circle cx="${X(i)}" cy="${Y(s.v[i])}" r="4" fill="${SER[k]}" stroke="#1b2440" stroke-width="2"/>`).join("");
+    svg.querySelectorAll("path[data-i]").forEach(p => p.style.opacity = +p.dataset.i === i ? 1 : .55);
+    tip.innerHTML = `<div class="mute">${esc(slotLabel(slots[i], step, true))}</div>` + series.map((s, k) =>
+      `<div>${series.length > 1 ? `<i style="background:${SER[k]}"></i>` : ""}<b>${s.v[i] == null ? "keine Daten" : o.fmt(s.v[i])}</b>${series.length > 1 ? " " + esc(s.name) : ""}</div>`).join("") +
+      (o.extra?.(i) ? `<div class="mute">${esc(o.extra(i))}</div>` : "");
+    tip.hidden = false;
+    const x = X(i) / W * box.clientWidth + box.offsetLeft;
+    tip.style.top = box.offsetTop + "px";
+    tip.style.left = Math.max(4, x + 12 + tip.offsetWidth > card.clientWidth ? x - 12 - tip.offsetWidth : x + 12) + "px";
+  };
+  const hide = () => { tip.hidden = true; mk.innerHTML = ""; svg.querySelectorAll("path[data-i]").forEach(p => p.style.opacity = 1); };
+  svg.addEventListener("pointermove", e => { const r = svg.getBoundingClientRect(); show(Math.floor(((e.clientX - r.left) / r.width * W - L) / band)); });
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("focus", () => { if (svg.matches(":focus-visible")) show(cur < 0 ? n - 1 : cur); });
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); show(cur + (e.key === "ArrowLeft" ? -1 : 1)); }
+  });
+}
+
+function chartTable(o) {
+  return `<table class="plain"><tr><th>Zeitraum</th>${o.series.map(s => `<th class="num">${esc(s.name)}</th>`).join("")}${o.extra ? "<th></th>" : ""}</tr>` +
+    o.slots.map((t, i) => o.series.every(s => s.v[i] == null) ? "" : `<tr><td>${esc(slotLabel(t, o.step, true))}</td>${o.series.map(s => `<td class="num">${s.v[i] == null ? "–" : o.fmt(s.v[i])}</td>`).join("")}${o.extra ? `<td class="mute">${esc(o.extra(i) || "")}</td>` : ""}</tr>`).join("") + "</table>";
+}
+
+let histCharts = [];
+function buildCharts(h) {
+  const by = new Map(h.rows.map(r => [r.t, r])), at = h.slots.map(t => by.get(t));
+  const keys = [...new Set(h.rows.flatMap(r => Object.keys(r.c || {})))].sort();
+  const out = [], base = {slots: h.slots, step: h.step};
+  const label = k => {
+    const [kind, id] = k.split(":");
+    return h.names[k] || (kindName[kind] || kind) + (keys.filter(o => o.startsWith(kind + ":")).length > 1 ? " " + (+id + 1) : "");
+  };
+  const range = a => a ? `${nf(a.lo)} bis ${nf(a.hi)}` : "";
+  for (const k of keys) {
+    const get = f => at.map(r => r?.c?.[k]?.[f] ?? null), sum = v => v.reduce((a, b) => a + (b || 0), 0);
+    const e = get("e"), r = get("r"), p = get("p"), t = get("t"), hu = get("h");
+    if (e.some(v => v != null) || r.some(v => v != null)) {
+      const series = [{name: "Verbrauch", v: e}];
+      if (r.some(v => v > 0)) series.push({name: "Einspeisung", v: r});
+      out.push({...base, title: "Verbrauch · " + label(k), type: "bar", unit: "kWh", series, fmt: kwh, sum: kwh(sum(e)) + (series[1] ? " / " + kwh(sum(r)) : "")});
+    }
+    if (p.some(v => v)) out.push({...base, title: "Leistung · " + label(k), zero: true, unit: "W", series: [{name: "Mittel", v: p.map(mean)}], fmt: v => nf(v) + " W", extra: i => p[i] ? "Spitze " + nf(p[i].hi) + " W" : ""});
+    if (t.some(v => v)) {
+      const env = /^(temperature|sensor):/.test(k);
+      out.push({...base, title: (env ? "Temperatur · " : "Gerätetemperatur · ") + label(k), unit: "°C", series: [{name: "Mittel", v: t.map(mean)}], fmt: v => nf(v) + " °C", extra: i => t[i] ? range(t[i]) + " °C" : ""});
+    }
+    if (hu.some(v => v)) out.push({...base, title: "Luftfeuchte · " + label(k), unit: "%", series: [{name: "Mittel", v: hu.map(mean)}], fmt: v => nf(v) + " %", extra: i => hu[i] ? range(hu[i]) + " %" : ""});
+  }
+  const w = at.map(r => r?.w ?? null), b = at.map(r => r?.b ?? null);
+  if (w.some(v => v)) out.push({...base, title: "WLAN-Signal", unit: "dBm", series: [{name: "Mittel", v: w.map(mean)}], fmt: v => nf(v, 0) + " dBm", extra: i => w[i] ? "schwächstes " + nf(w[i].lo, 0) + " dBm" : ""});
+  if (b.some(v => v)) out.push({...base, title: "Batterie", unit: "%", series: [{name: "Mittel", v: b.map(mean)}], fmt: v => nf(v, 0) + " %"});
+  const rank = ["Verbrauch", "Leistung", "Temperatur", "Luftfeuchte", "Batterie", "WLAN-Signal", "Gerätetemperatur"];
+  for (const o of out) { const [a, b] = o.title.split(" · "); o.rank = rank.indexOf(a); if (a === b) o.title = a; }
+  return out.sort((a, b) => a.rank - b.rank);
+}
+
+async function loadHistory() {
+  const mac = detailMac, seq = ++histSeq, box = $("#dhist");
+  if (!mac || !box) return;
+  if (!box.innerHTML) box.innerHTML = `<h2>Verlauf</h2><div class="ranges">${Object.entries(ranges).map(([k, l]) => `<button data-range="${k}">${l}</button>`).join("")}
+    <a id="hcsv"><button>CSV</button></a><span class="mute" id="hup"></span></div><div class="charts" id="charts"></div>`;
+  box.querySelectorAll("[data-range]").forEach(b => { b.classList.toggle("on", b.dataset.range === histRange); b.onclick = () => { histRange = b.dataset.range; loadHistory(); }; });
+  $("#hcsv").href = `api/devices/${mac}/history?range=${histRange}&format=csv`;
+  $("#charts").classList.add("busy");
+  let h = null;
+  try { const r = await fetch(`api/devices/${mac}/history?range=${histRange}`, {cache: "no-store"}); if (r.ok) h = await r.json(); } catch (e) { /* unten */ }
+  if (seq !== histSeq || mac !== detailMac) return;
+  $("#charts").classList.remove("busy");
+  if (!h) { $("#charts").innerHTML = '<div class="card err">Verlauf nicht lesbar.</div>'; return; }
+  const ok = h.rows.reduce((a, r) => a + (r.ok || 0), 0), all = ok + h.rows.reduce((a, r) => a + (r.f || 0), 0);
+  $("#hup").textContent = all ? `Erreichbar: ${nf(100 * ok / all)} % der Abfragen` : "";
+  histCharts = buildCharts(h);
+  $("#charts").innerHTML = histCharts.map(o => `<div class="card chart"><h3><span>${esc(o.title)} <span class="mute" style="font-weight:400;font-size:12px">${o.unit}</span></span>${o.sum ? `<b>${o.sum}</b>` : ""}</h3>
+    ${o.series.length > 1 ? `<div class="legend">${o.series.map((s, k) => `<span><i style="background:${SER[k]}"></i>${esc(s.name)}</span>`).join("")}</div>` : ""}
+    <div class="plot"></div><div class="tip" hidden></div><details><summary>Tabelle</summary><div></div></details></div>`).join("") ||
+    `<div class="card mute">${h.enabled ? "Noch keine Werte in diesem Zeitraum. Die Aufzeichnung beginnt mit dem ersten Start dieser Version." : 'Die Aufzeichnung ist aus (<a href="#/einstellungen">Einstellungen</a>) oder DATA_DIR ist nicht beschreibbar.'}</div>`;
+  drawAll();
+  $("#charts").querySelectorAll("details").forEach((d, i) => d.addEventListener("toggle", () => { if (d.open) d.lastChild.innerHTML = chartTable(histCharts[i]); }));
+}
+const drawAll = () => $("#charts")?.querySelectorAll(".chart").forEach((c, i) => drawChart(c, histCharts[i]));
+let rsz = null;
+window.addEventListener("resize", () => { clearTimeout(rsz); rsz = setTimeout(drawAll, 150); });
+
+// ---------- Energie ----------
+async function loadEnergy() {
+  const r = await fetch("api/energy", {cache: "no-store"});
+  if (!r.ok) { $("#energy").innerHTML = '<p class="err">Energiedaten nicht lesbar.</p>'; return; }
+  const d = await r.json();
+  const cell = s => `<td class="num">${kwh(s.e)}${s.r > 0 ? `<div class="mute">eingespeist ${kwh(s.r)}</div>` : ""}</td>`;
+  const multi = m => d.rows.filter(x => x.mac === m).length > 1;
+  $("#energy").innerHTML = `<h2 style="margin-top:0">Energieverbrauch</h2>
+    ${d.enabled ? "" : '<p class="err">Die Aufzeichnung ist zurzeit aus.</p>'}
+    <div class="wrap"><table class="plain"><thead><tr><th>Gerät</th><th class="num">Heute</th><th class="num">Gestern</th><th class="num">Dieser Monat</th><th class="num">Letzter Monat</th><th class="num">Dieses Jahr</th><th>Erfasst seit</th></tr></thead>
+    <tbody>${d.rows.sort((a, b) => b.month.e - a.month.e).map(x => { const [kind, id] = x.channel.split(":"); return `<tr>
+      <td><a class="dlink" href="#/geraet/${esc(x.mac)}">${esc(x.device) || esc(x.model)}</a><div class="mute">${esc(x.name) || (kindName[kind] || esc(kind)) + (multi(x.mac) ? " " + (+id + 1) : "")}</div></td>
+      ${cell(x.today)}${cell(x.yesterday)}${cell(x.month)}${cell(x.last_month)}${cell(x.year)}
+      <td class="mute">${new Date(x.since * 1000).toLocaleDateString("de-DE")}</td></tr>`; }).join("") || '<tr><td colspan="7" class="mute">Noch keine Zählerwerte. Es erscheinen nur Geräte mit Energiemessung.</td></tr>'}</tbody></table></div>
+    <p class="hint">Es gibt bewusst keine Gesamtsumme: Ein Hauptzähler enthält die Geräte dahinter schon. War ein Gerät oder der Watcher länger aus, zählt der Verbrauch dieser Zeit zu dem Tag, an dem das Gerät wieder abgefragt wurde.</p>`;
+}
+
+// ---------- Sicherungen ----------
+let backups = null;
+const openBk = new Set();
+async function loadBackups(msg) {
+  const r = await fetch("api/backups", {cache: "no-store"});
+  if (!r.ok) { $("#backups").innerHTML = '<p class="err">Sicherungen nicht lesbar.</p>'; return; }
+  backups = await r.json();
+  data.now = backups.now;
+  const any = backups.devices.some(d => d.versions.length), locked = backups.devices.some(d => d.locked);
+  $("#backups").innerHTML = `<h2 style="margin-top:0">Konfigurations-Sicherungen</h2>
+    <p class="hint" style="margin-top:0">${backups.enabled ? "Der Watcher prüft jedes Gerät täglich" : '<span class="err">Die automatische Sicherung ist aus.</span> Von Hand geht es weiterhin'}. Eine neue Version entsteht nur, wenn sich etwas geändert hat (höchstens ${backups.keep} je Gerät). Akkugeräte werden beim Aufwachen gesichert. Gelesen wird nur, am Gerät wird nichts geändert.
+      <br>Die Dateien können Zugangsdaten enthalten, z.B. in Webhook-Adressen oder Skripten. Bitte vertraulich behandeln.
+      ${backups.persistent ? "" : '<br><span class="err">DATA_DIR ist nicht beschreibbar, Sicherungen sind nicht möglich.</span>'}
+      ${locked ? '<br><span class="err">Einige Shellys sind passwortgeschützt, diese Oberfläche aber nicht. Ihre Sicherungen sind erst abrufbar, wenn du unter <a href="#/einstellungen">Einstellungen</a> ein Passwort für die Weboberfläche setzt.</span>' : ""}</p>
+    <div class="bar">${any && !locked ? '<a href="api/backups.zip"><button class="primary">Neueste Sicherungen als ZIP</button></a>' : ""}<span id="bmsg">${msg || ""}</span></div>
+    <div class="wrap"><table class="plain"><thead><tr><th>Gerät</th><th>Letzte Prüfung</th><th>Versionen</th><th></th></tr></thead><tbody>${backups.devices.map(d => `<tr>
+      <td>${d.known ? `<a class="dlink" href="#/geraet/${esc(d.mac)}">${esc(d.name) || '<span class="mute">(ohne Name)</span>'}</a>` : `${esc(d.name) || '<span class="mute">(ohne Name)</span>'} <span class="badge b-beta">nicht mehr in der Liste</span>`}
+        <div class="mute">${esc(d.model)} <span class="mono">${esc(d.mac)}</span></div></td>
+      <td>${!d.last ? '<span class="mute">noch nie</span>' : d.last.error ? `<span class="err">Fehler (${ago(d.last.at)})</span><div class="mute" style="white-space:normal">${esc(d.last.error)}</div>` : `<span class="ok">ok</span> <span class="mute">${ago(d.last.ok)}</span>`}
+        ${d.notes?.length ? `<div class="mute" style="white-space:normal">${d.notes.map(esc).join("<br>")}</div>` : ""}</td>
+      <td>${d.versions.length ? `<button data-open="${esc(d.mac)}">${d.versions.length} ${openBk.has(d.mac) ? "▲" : "▼"}</button>` : '<span class="mute">keine</span>'}</td>
+      <td>${d.known ? `<button data-bk="${esc(d.mac)}" ${d.ready && backups.persistent ? "" : 'disabled title="Gerät nicht erreichbar oder Passwort fehlt"'}>Jetzt sichern</button>` : ""}
+        ${d.versions.length ? `<button class="x" data-bdel="${esc(d.mac)}" title="Alle Sicherungen dieses Geräts löschen">✕</button>` : ""}</td></tr>
+      ${openBk.has(d.mac) ? d.versions.map((v, i) => `<tr><td colspan="4" style="padding-left:28px">${new Date(v.at).toLocaleString("de-DE")} <span class="mute">${nf(v.size / 1024)} KB</span>
+        ${d.locked ? "" : `<a href="api/backups/${esc(d.mac)}/${v.id}"><button>Herunterladen</button></a> ${i < d.versions.length - 1 ? `<button data-diff="${esc(d.mac)}/${v.id}">Änderungen</button>` : '<span class="mute">älteste Version</span>'}`}
+        <div id="df_${esc(d.mac)}_${v.id}"></div></td></tr>`).join("") : ""}`).join("") || '<tr><td colspan="4" class="mute">Noch keine Geräte.</td></tr>'}</tbody></table></div>`;
+}
+$("#backups").addEventListener("click", async e => {
+  const b = e.target.closest("button"), s = b?.dataset;
+  if (!s) return;
+  if (s.open) { openBk.has(s.open) ? openBk.delete(s.open) : openBk.add(s.open); loadBackups(); }
+  if (s.bk) {
+    b.disabled = true; b.textContent = "Sichere …";
+    const r = await fetch(`api/devices/${s.bk}/backup`, {method: "POST"});
+    loadBackups(r.ok ? `<span class="ok">${(await r.json()).changed ? "Neue Sicherung gespeichert." : "Geprüft, keine Änderung seit der letzten Sicherung."}</span>` : `<span class="err">${esc(await r.text())}</span>`);
+  }
+  if (s.bdel) {
+    if (!s.armed) { s.armed = "1"; b.textContent = "Alle Versionen löschen? Nochmal klicken"; return; }
+    const r = await fetch(`api/backups/${s.bdel}`, {method: "DELETE"});
+    loadBackups(r.ok ? "Sicherungen gelöscht." : `<span class="err">${esc(await r.text())}</span>`);
+  }
+  if (s.diff) {
+    const box = $("#df_" + s.diff.replace("/", "_"));
+    if (box.innerHTML) { box.innerHTML = ""; return; }
+    const r = await fetch(`api/backups/${s.diff}/diff`, {cache: "no-store"});
+    if (!r.ok) { box.innerHTML = `<span class="err">${esc(await r.text())}</span>`; return; }
+    const d = await r.json();
+    box.innerHTML = d.total ? `<table class="plain diff"><tr><th>Einstellung</th><th>Vorher</th><th>Nachher</th></tr>${d.changes.map(c => `<tr><td class="mono">${esc(c.path)}</td><td>${c.kind === "neu" ? '<span class="mute">nicht vorhanden</span>' : esc(c.old)}</td><td>${c.kind === "entfernt" ? '<span class="mute">entfernt</span>' : esc(c.new)}</td></tr>`).join("")}</table>
+      ${d.total > d.changes.length ? `<div class="hint">${d.total - d.changes.length} weitere Änderungen, siehe Dateien.</div>` : ""}` : '<div class="hint">Keine Unterschiede.</div>';
+  }
+});
+
 // ---------- Einstellungen ----------
 let settings = null;
 const fields = [
@@ -406,12 +647,20 @@ const fields = [
   {k: "auto_update", label: "Automatisch aktualisieren", type: "bool", help: () => "Installiert die neueste stabile Firmware, sobald ein Gerät sie meldet – nie Beta. Ein Gerät nach dem anderen, nur im Zeitfenster. Das Gerät startet dabei neu (angeschlossene Verbraucher können kurz schalten) und braucht Internet, um die Firmware vom Shelly-Server zu laden. Akkugeräte und Geräte mit Ausnahme (Detailseite) werden ausgelassen."},
   {k: "auto_update_from", label: "Zeitfenster von", type: "number", unit: "Uhr", min: 0, max: 23, help: () => "Beginn (volle Stunde)."},
   {k: "auto_update_to", label: "Zeitfenster bis", type: "number", unit: "Uhr", min: 0, max: 23, help: () => "Ende (volle Stunde, exklusiv). Über Mitternacht ist erlaubt (z.B. 23 bis 5); gleiche Werte = ganztägig."},
+  {sec: "Sicherung & Verlauf"},
+  {k: "backup", label: "Konfiguration sichern", type: "bool", help: () => "Liest täglich die Einstellungen aller Shellys (inkl. Zeitpläne, Webhooks und Skripte) und speichert eine neue Version, wenn sich etwas geändert hat."},
+  {k: "backup_keep", label: "Versionen je Gerät", type: "number", min: 1, max: 1000, help: () => "Ältere Versionen werden gelöscht."},
+  {k: "history", label: "Verlauf aufzeichnen", type: "bool", help: () => "Speichert Energie, Leistung, Temperatur, WLAN-Signal und Erreichbarkeit als Stunden- und Tageswerte. Keine zusätzlichen Abfragen."},
+  {k: "history_days", label: "Stundenwerte aufbewahren", type: "number", unit: "Tage", min: 31, max: 3650, help: () => "Tageswerte bleiben dauerhaft erhalten."},
   {sec: "Anzeige"},
   {k: "wifi_good", label: "WLAN gut ab", type: "number", unit: "dBm", min: -100, max: -20, help: () => "Grün in der Übersicht."},
   {k: "wifi_ok", label: "WLAN ausreichend ab", type: "number", unit: "dBm", min: -100, max: -20, help: () => "Gelb; schwächer ist rot (schlecht)."},
   {sec: "Weboberfläche"},
   {k: "web_user", label: "Benutzer", type: "text", help: () => ""},
   {k: "web_password", label: "Passwort", type: "secret", src: "web_password", help: () => "Schützt diese Oberfläche. Vergessen? Einmal mit SETTINGS_RESET=true starten (z.B. als -e-Zeile im Aufgabenplanungs-Script), dann gelten wieder die Startwerte."},
+  {sec: "API für andere Programme"},
+  {k: "api_key", label: "API-Schlüssel", type: "apikey", help: () => "Für home-central oder eigene Skripte: Adresse /api/v1/, Header X-API-Key. Ohne Schlüssel ist die API aus. Beschreibung im README."},
+  {k: "api_actions", label: "Aktionen erlauben", type: "bool", help: () => "Mit dem Schlüssel darf dann auch geschaltet, neu gestartet und aktualisiert werden. Aus = nur lesen. Passwortgeschützte Shellys lassen sich nur schalten, wenn auch diese Oberfläche ein Passwort hat."},
   {sec: "Diagnose"},
   {k: "debug", label: "Ausführliches Log", type: "bool", help: () => "Schreibt jede Geräteabfrage ins Container-Log."},
 ];
@@ -435,12 +684,14 @@ function startText(f) {
 function renderSettings(msg) {
   const s = settings;
   const rows = fields.map(f => {
-    if (f.sec) return `${f === fields[0] ? "" : "</div>"}<div class="card"><h3>${f.sec}</h3>`;
+    if (f.sec) return `${f === fields[0] ? "" : "</div>"}<div class="card"><h3>${esc(f.sec)}</h3>`;
     const ov = s.overridden?.includes(f.k);
     const mark = ov ? `<span class="ovr" title="Startwert: ${esc(startText(f))}">geändert</span><button type="button" class="rst" data-reset="${f.k}" title="Auf Startwert (${esc(startText(f))}) zurücksetzen">↺</button>` : "";
     let input;
     const v = s.values[f.k];
     if (f.type === "bool") input = `<div class="chk"><input type="checkbox" id="f_${f.k}" ${v ? "checked" : ""}><label for="f_${f.k}">aktiv</label>${mark}</div>`;
+    else if (f.type === "apikey") input = `<div class="chk">${pwText[s.api_key]}</div><button type="button" id="aknew">${s.api_key === "none" ? "Schlüssel erzeugen" : "Neuen Schlüssel erzeugen"}</button>
+      ${s.api_key !== "none" ? '<button type="button" id="akdel">Entfernen</button>' : ""}<div id="akout"></div>`;
     else if (f.type === "textarea") input = `<textarea id="f_${f.k}" placeholder="automatisch">${esc(v)}</textarea>${mark}`;
     else if (f.type === "secret") {
       const src = s[f.src];
@@ -460,6 +711,17 @@ function renderSettings(msg) {
     </form></div>`;
 
   $("#sform").addEventListener("submit", e => { e.preventDefault(); saveSettings(collect()); });
+  $("#aknew").addEventListener("click", async e => {
+    const b = e.target;
+    if (s.api_key !== "none" && !b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Der alte wird ungültig. Nochmal klicken"; return; }
+    const r = await fetch("api/settings/apikey", {method: "POST"});
+    if (!r.ok) { $("#akout").innerHTML = `<span class="err">${esc(await r.text())}</span>`; return; }
+    const k = (await r.json()).key;
+    await loadSettings();
+    $("#akout").innerHTML = `<input type="text" readonly class="mono" style="margin-top:8px" value="${esc(k)}"><div class="help ok">Jetzt kopieren, er wird nur dieses eine Mal angezeigt.</div>`;
+    $("#akout input").select();
+  });
+  $("#akdel")?.addEventListener("click", async () => { await fetch("api/settings/apikey", {method: "DELETE"}); loadSettings(); });
   $("#settings").querySelectorAll("[data-reset]").forEach(b => b.addEventListener("click", () => saveSettings({values: {[b.dataset.reset]: null}})));
   $("#settings").querySelectorAll("[data-pwreset]").forEach(b => b.addEventListener("click", () => saveSettings({[b.dataset.pwreset + "_reset"]: true})));
   $("#settings").querySelectorAll("[data-pwclear]").forEach(b => b.addEventListener("click", () => {
@@ -479,7 +741,7 @@ function confirmText(k) {
 function collect() {
   const values = {};
   for (const f of fields) {
-    if (!f.k || f.type === "secret") continue;
+    if (!f.k || f.type === "secret" || f.type === "apikey") continue;
     const el = $("#f_" + f.k);
     let v = f.type === "bool" ? el.checked : f.type === "number" ? Number(el.value) : el.value.trim();
     if (JSON.stringify(v) !== JSON.stringify(settings.values[f.k])) values[f.k] = v;
@@ -538,18 +800,22 @@ async function loadInfo() {
 function route() {
   const h = location.hash;
   const m = h.match(/^#\/geraet\/([0-9A-Fa-f]{12})$/);
-  const page = m ? "detail" : h === "#/einstellungen" ? "settings" : h === "#/info" ? "info" : "list";
+  const page = m ? "detail" : h === "#/einstellungen" ? "settings" : h === "#/info" ? "info" : h === "#/energie" ? "energy" : h === "#/sicherungen" ? "backups" : "list";
   clearInterval(detailTimer);
   detailMac = m ? m[1].toUpperCase() : null;
-  for (const id of ["list", "detail", "settings", "info"]) $("#" + id).hidden = id !== page;
+  for (const id of ["list", "detail", "energy", "backups", "settings", "info"]) $("#" + id).hidden = id !== page;
   document.querySelectorAll("nav.top a").forEach(a => a.classList.toggle("on", a.dataset.r === (page === "detail" ? "list" : page)));
   $("#scan").style.display = page === "list" ? "" : "none";
   if (page === "detail") {
-    $("#detail").innerHTML = '<p class="mute">Lade …</p>';
-    loadDetail();
+    $("#detail").innerHTML = '<div id="dmain"><p class="mute">Lade …</p></div><div id="dhist"></div>';
+    loadDetail().then(loadHistory); // danach sind die Kanalnamen bekannt
     detailTimer = setInterval(loadDetail, 10000);
   } else if (page === "settings") {
     loadSettings();
+  } else if (page === "energy") {
+    loadEnergy();
+  } else if (page === "backups") {
+    loadBackups();
   } else if (page === "info") {
     loadInfo();
   } else {
@@ -600,7 +866,7 @@ $("#add").addEventListener("submit", async e => {
 });
 
 route();
-setInterval(() => { if ($("#detail").hidden && $("#settings").hidden && $("#info").hidden) load(); }, 15000);
+setInterval(() => { if (!$("#list").hidden) load(); }, 15000);
 </script>
 </body>
 </html>

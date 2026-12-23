@@ -16,13 +16,15 @@ import (
 var webFS embed.FS
 
 type Web struct {
-	cfg *Runtime
-	st  *Store
-	pr  *Prober
-	sc  *Scanner
-	ref *FWRef
-	up  *Updater
-	ctx context.Context // lebt so lange wie der Watcher (für Updates im Hintergrund)
+	cfg  *Runtime
+	st   *Store
+	pr   *Prober
+	sc   *Scanner
+	ref  *FWRef
+	up   *Updater
+	bk   *Backups
+	hist *History
+	ctx  context.Context // lebt so lange wie der Watcher (für Updates im Hintergrund)
 }
 
 func (w *Web) handler() http.Handler {
@@ -36,21 +38,30 @@ func (w *Web) handler() http.Handler {
 	mux.HandleFunc("POST /api/devices/{mac}/update", w.startUpdate)
 	mux.HandleFunc("PUT /api/devices/{mac}/autoupdate", w.setAutoUpdate)
 	mux.HandleFunc("PUT /api/devices/{mac}/name", w.rename)
+	mux.HandleFunc("GET /api/devices/{mac}/history", w.history)
+	mux.HandleFunc("GET /api/energy", w.energy)
+	mux.HandleFunc("POST /api/devices/{mac}/backup", w.backupNow)
+	mux.HandleFunc("GET /api/backups", w.backupList)
+	mux.HandleFunc("GET /api/backups.zip", w.backupZip)
+	mux.HandleFunc("GET /api/backups/{mac}/{id}", w.backupGet)
+	mux.HandleFunc("GET /api/backups/{mac}/{id}/diff", w.backupDiff)
+	mux.HandleFunc("DELETE /api/backups/{mac}", w.backupDelete)
 	mux.HandleFunc("GET /api/settings", w.settingsGet)
 	mux.HandleFunc("PUT /api/settings", w.settingsPut)
 	mux.HandleFunc("GET /api/info", w.info)
 	mux.HandleFunc("DELETE /api/devices/{mac}", w.forget)
+	w.apiRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(rw http.ResponseWriter, _ *http.Request) { rw.Write([]byte("ok\n")) })
 	mux.Handle("GET /ws", w.wsServer())
 	return w.auth(mux)
 }
 
 // auth: optionaler Passwortschutz der Oberfläche. /ws (Geräte) und /healthz
-// (Docker-Healthcheck) bleiben frei.
+// (Docker-Healthcheck) bleiben frei, /api/v1/ prüft selbst den API-Schlüssel.
 func (w *Web) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		c := w.cfg.Get() // Passwort kann sich zur Laufzeit ändern
-		if !c.webAuthEnabled() || r.URL.Path == "/ws" || r.URL.Path == "/healthz" {
+		if !c.webAuthEnabled() || r.URL.Path == "/ws" || r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			next.ServeHTTP(rw, r)
 			return
 		}
